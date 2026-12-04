@@ -1375,7 +1375,69 @@ def _looks_like_session_id(value):
     return bool(re.fullmatch(r"\d{8}_\d{6}_[0-9a-f]+", text))
 
 
-def workspace_data():
+_AGENT_FOLDER_RE = re.compile(r"\bsession in (.+?)\s*$", re.IGNORECASE)
+
+
+def _agent_sessions_by_folder(cutoff=None):
+    """Map lowercased working-folder name -> {session_id: last_ts} for non-Hermes agents.
+
+    Claude Code and Antigravity report their task as "<Agent> session in <folder>".
+    Hermes is excluded because its sessions are already counted from state.db.
+    """
+    out = {}
+    if not os.path.isfile(AGENT_UPDATES_DB):
+        return out
+    conn = safe_read_db(AGENT_UPDATES_DB)
+    if not conn:
+        return out
+    try:
+        params = []
+        where = "WHERE agent_type != 'hermes'"
+        if cutoff:
+            where += " AND received_at >= ?"
+            params.append(datetime.fromtimestamp(cutoff, timezone.utc).isoformat())
+        rows = conn.execute(
+            f"SELECT session_id, task, MAX(received_at) FROM agent_updates {where} GROUP BY session_id, task",
+            params,
+        ).fetchall()
+    except Exception:
+        return out
+    finally:
+        conn.close()
+    for session_id, task, last in rows:
+        m = _AGENT_FOLDER_RE.search(str(task or ""))
+        if not m or not session_id:
+            continue
+        ts = _parse_iso_ts(last)
+        folder = m.group(1).strip().lower()
+        bucket = out.setdefault(folder, {})
+        stamp = ts.timestamp() if ts else 0
+        bucket[session_id] = max(bucket.get(session_id, 0), stamp)
+    return out
+
+
+def _commit_count(repo, cutoff=None):
+    args = ["rev-list", "--count", "--no-merges", "HEAD"]
+    if cutoff:
+        args.insert(3, f"--since=@{int(cutoff)}")
+    out = _run_git(repo, args)
+    return int(out) if out.isdigit() else 0
+
+
+def _task_stamp(t):
+    stamp = t.get("updated_at") or t.get("created_at")
+    if not stamp:
+        return 0.0
+    try:
+        dt = datetime.fromisoformat(str(stamp))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return 0.0
+
+
+def workspace_data(days=None):
     config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "workspaces.json")
     try:
         with open(config_path) as f:
@@ -1394,7 +1456,7 @@ def workspace_data():
                 FROM sessions
                 WHERE source IN ('discord', 'cli', 'cron')
                 ORDER BY started_at DESC
-                LIMIT 400
+                LIMIT 5000
             """).fetchall()]
         except Exception:
             return {"count": 0, "messages": 0, "tokens": {"input": 0, "output": 0, "cache": 0}, "recent": [], "model_breakdown": {}, "model_tokens": {}}
@@ -1403,13 +1465,23 @@ def workspace_data():
 
     result = []
     now = time.time()
+    cutoff = now - days * 86400 if days else None
+    agent_sessions_all = _agent_sessions_by_folder()
     for ws in config.get("workspaces", []):
         repo_path = ws.get("repo", "")
         repo_name = os.path.basename(str(repo_path).rstrip("/")) if repo_path else ""
         terms = ws.get("terms", []) + [ws.get("key", ""), ws.get("name", ""), repo_name]
-        matched = [s for s in sessions if _session_matches_workspace(s, terms)]
-        active_tasks = [t for t in tasks if (t.get("status") == "in_progress") and _task_matches_workspace(t, terms, repo_path)]
-        latest = matched[0] if matched else None
+        matched_all = [s for s in sessions if _session_matches_workspace(s, terms)]
+        # Counts follow the overview time frame; latest/last-activity use all history.
+        matched = [s for s in matched_all if float(s.get("started_at") or 0) >= cutoff] if cutoff else matched_all
+        ws_tasks = [t for t in tasks if _task_matches_workspace(t, terms, repo_path)]
+        active_tasks = [t for t in ws_tasks if t.get("status") == "in_progress"]
+        range_tasks = [t for t in ws_tasks if not cutoff or _task_stamp(t) >= cutoff]
+        agent_all = agent_sessions_all.get(repo_name.lower(), {}) if repo_name else {}
+        agent_in_range = [sid for sid, ts in agent_all.items() if not cutoff or ts >= cutoff]
+        agent_last = max(agent_all.values(), default=None)
+        commits = _commit_count(repo_path, cutoff)
+        latest = matched_all[0] if matched_all else None
         repo = _repo_info(repo_path)
         active_task_titles = [str(t.get("title") or "").strip() for t in active_tasks if str(t.get("title") or "").strip()]
         active_task_label = ""
@@ -1436,14 +1508,20 @@ def workspace_data():
                 task_activity = max(task_activity, datetime.fromisoformat(str(stamp)).timestamp())
             except Exception:
                 pass
-        last_activity = max([v for v in [latest.get("started_at") if latest else None, task_activity or None, repo.get("last_commit_ts")] if v is not None], default=None)
+        last_activity = max([v for v in [latest.get("started_at") if latest else None, task_activity or None, repo.get("last_commit_ts"), agent_last or None] if v is not None], default=None)
         stale_days = None
         if last_activity:
             stale_days = round((now - float(last_activity)) / 86400, 1)
         result.append({
             **ws,
             "repo_info": repo,
-            "sessions": len(matched),
+            # sessions = Hermes sessions (state.db) + Claude Code/Antigravity runs in this repo's folder
+            "sessions": len(matched) + len(agent_in_range),
+            "hermes_sessions": len(matched),
+            "agent_sessions": len(agent_in_range),
+            "commits": commits,
+            "range_tasks": len(range_tasks),
+            "load": len(matched) + len(agent_in_range) + commits + len(range_tasks),
             "active_tasks": len(active_tasks),
             "active_task_titles": active_task_titles,
             "active_task_label": active_task_label,
@@ -1467,7 +1545,7 @@ def get_snapshot(days=None):
         "activity": activity_data(),
         "sessions": sessions_data(days=days),
         "external_agents": external_agents_data(),
-        "workspaces": workspace_data(),
+        "workspaces": workspace_data(days=days),
         "vps": vps_health(),
         "worker": worker_status(),
         "crons": cron_jobs(),
@@ -1578,6 +1656,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json(external_agents_data(limit))
 
         elif path == "/events":
+            params = parse_qs(urlparse(self.path).query)
+            days = None
+            try:
+                days = int(params["tf"][0]) if "tf" in params else None
+            except (ValueError, IndexError):
+                days = None
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -1585,7 +1669,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.end_headers()
             try:
                 while True:
-                    data = json.dumps(get_snapshot(), default=str)
+                    data = json.dumps(get_snapshot(days=days or None), default=str)
                     self.wfile.write(f"data: {data}\n\n".encode())
                     self.wfile.flush()
                     time.sleep(5)

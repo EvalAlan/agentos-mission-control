@@ -1523,7 +1523,7 @@ function renderOverview(d) {
   const vps = d.vps || {};
   const sessions = d.sessions || {};
   const gw = d.gateway || {};
-  const workspaces = (d.workspaces || []).slice().sort((a,b) => (b.sessions||0) - (a.sessions||0));
+  const workspaces = (d.workspaces || []).slice().sort((a,b) => (b.load||0) - (a.load||0));
   const repoBoardCols = balancedGridColumns(workspaces.length, { max: 4, mobile: 1 });
   const palette = ['var(--brand-violet)','var(--brand-cyan)','var(--brand-gold)','var(--brand-magenta)','var(--brand-teal)','var(--status-active)'];
 
@@ -1533,7 +1533,7 @@ function renderOverview(d) {
   const totalActiveTasks = workspaces.reduce((sum, w) => sum + (w.active_tasks || 0), 0);
   const dirtyRepos = workspaces.filter(w => w.repo_info && w.repo_info.dirty).length;
   const reposFound = workspaces.filter(w => w.repo_info && w.repo_info.exists).length;
-  const activeWorkspaces = workspaces.filter(w => (w.sessions || 0) > 0 || (w.active_tasks || 0) > 0).length;
+  const activeWorkspaces = workspaces.filter(w => (w.load || 0) > 0 || (w.active_tasks || 0) > 0).length;
   const topWorkspace = workspaces[0];
   const latestWorkspace = workspaces.slice().sort((a,b) => (b.last_activity || 0) - (a.last_activity || 0))[0];
   const latestWorkspaceLabel = latestWorkspace ? (latestWorkspace.activity_label || latestWorkspace.active_task_label || latestWorkspace.name) : '';
@@ -1543,28 +1543,28 @@ function renderOverview(d) {
   const diskColor = vps.disk_pct > 85 ? 'var(--brand-red)' : vps.disk_pct > 70 ? 'var(--brand-amber)' : 'var(--brand-cyan)';
   const uptime = gw.uptime || 'N/A';
 
-  const maxSessions = Math.max(...workspaces.map(w => w.sessions || 0), 1);
+  const maxLoad = Math.max(...workspaces.map(w => w.load || 0), 1);
   const radarDots = workspaces.map((w, i) => {
     const angle = (i / Math.max(workspaces.length, 1)) * 2 * Math.PI - Math.PI/2;
-    const r = 28 + ((w.sessions || 0) / maxSessions) * 34;
+    const r = 28 + ((w.load || 0) / maxLoad) * 34;
     const x = 70 + Math.cos(angle) * r;
     const y = 70 + Math.sin(angle) * r;
     const color = palette[i % palette.length];
     return `<g>
-      <circle cx="${x}" cy="${y}" r="${4 + Math.min(4, (w.sessions || 0) / maxSessions * 4)}" fill="${color}" opacity="0.92"><animate attributeName="r" values="4;6;4" dur="3s" repeatCount="indefinite" begin="${i*0.25}s"/></circle>
+      <circle cx="${x}" cy="${y}" r="${4 + Math.min(4, (w.load || 0) / maxLoad * 4)}" fill="${color}" opacity="0.92"><animate attributeName="r" values="4;6;4" dur="3s" repeatCount="indefinite" begin="${i*0.25}s"/></circle>
       <text x="${x}" y="${y + 16}" text-anchor="middle" fill="var(--text-muted)" style="font: 500 7px var(--font-mono);">${w.label || w.key}</text>
     </g>`;
   }).join('');
 
   const workspaceBars = workspaces.map((w, i) => {
-    const fill = Math.round(((w.sessions || 0) / maxSessions) * 100);
+    const fill = Math.round(((w.load || 0) / maxLoad) * 100);
     const color = palette[i % palette.length];
     const repo = w.repo_info || {};
     const repoState = repo.exists ? (repo.dirty ? 'dirty' : 'clean') : 'missing';
     return `<div style="display:flex;align-items:center;gap:var(--space-2);margin-bottom:6px;">
       <span style="font:500 var(--font-size-xs) var(--font-mono);color:${color};width:52px;">${w.label || w.key}</span>
       <div style="flex:1;">${ProgressBar({ pct: fill, color, height: '5px' })}</div>
-      <span style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);width:94px;text-align:right;">${w.sessions || 0}s · ${w.active_tasks || 0}t</span>
+      <span style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);width:120px;text-align:right;" title="sessions · commits · tasks in range">${w.sessions || 0}s · ${w.commits || 0}c · ${w.range_tasks || 0}t</span>
     </div>`;
   }).join('');
 
@@ -3079,6 +3079,7 @@ function setOverviewTimeFrame(days) {
     b.classList.toggle('active', parseInt(b.dataset.tf) === days);
   });
   fetchSnapshot();
+  startSSE();
 }
 
 document.addEventListener('click', (e) => {
@@ -3201,13 +3202,21 @@ async function fetchSnapshot() {
   } catch(e) {}
 }
 
+let sseSource = null;
+let pollTimer = null;
 function startSSE() {
+  // (Re)connect the live stream with the current overview time frame so it
+  // doesn't overwrite filtered numbers with all-time ones.
+  if (sseSource) { sseSource.close(); sseSource = null; }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   if (MOBILE_MODE) {
-    setInterval(fetchSnapshot, 15000);
+    pollTimer = setInterval(fetchSnapshot, 15000);
     return;
   }
   try {
-    const evtSource = new EventSource('events');
+    const tf = overviewTimeFrame > 0 ? `?tf=${overviewTimeFrame}` : '';
+    const evtSource = new EventSource('events' + tf);
+    sseSource = evtSource;
     evtSource.onmessage = (e) => {
       try {
         lastSnapshot = JSON.parse(e.data);
@@ -3218,10 +3227,11 @@ function startSSE() {
     };
     evtSource.onerror = () => {
       evtSource.close();
-      setInterval(fetchSnapshot, 8000);
+      if (sseSource === evtSource) sseSource = null;
+      if (!pollTimer) pollTimer = setInterval(fetchSnapshot, 8000);
     };
   } catch(e) {
-    setInterval(fetchSnapshot, 8000);
+    pollTimer = setInterval(fetchSnapshot, 8000);
   }
 }
 
