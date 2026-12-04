@@ -115,6 +115,11 @@ def agent_events(state: dict) -> list[tuple[str, str, dict]]:
     conn.close()
     actions = []
     for r in rows:
+        # Imported Hermes history is already in Elasticsearch as hermes_session
+        # documents (scripts/import_backfill.py); shipping it again as events
+        # would count those tokens twice.
+        if r["status"] == "backfill" and r["event_id"].startswith("backfill:hermes:"):
+            continue
         task = r["task"] or ""
         try:
             meta = json.loads(r["metadata_json"] or "{}")
@@ -144,6 +149,8 @@ def agent_events(state: dict) -> list[tuple[str, str, dict]]:
         }
         if heartbeat:
             doc["heartbeat_running_tokens"] = raw["input_tokens"] + raw["output_tokens"]
+        if r["status"] == "backfill":
+            doc["backfill"] = True
         actions.append((month_index("agent-events", r["received_at"]), r["event_id"], doc))
     if rows:
         state["_pending_agent_events_last_id"] = rows[-1]["id"]
