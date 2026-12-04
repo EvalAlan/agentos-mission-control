@@ -1,0 +1,12 @@
+[Unit]
+Description=AgentOS: sync workspace repo clones every 30 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+RandomizedDelaySec=2min
+Persistent=true
+Unit=agentos-workspace-sync.service
+
+[Install]
+WantedBy=timers.target

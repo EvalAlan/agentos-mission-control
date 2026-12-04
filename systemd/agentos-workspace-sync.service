@@ -1,0 +1,8 @@
+[Unit]
+Description=AgentOS: fast-forward workspace repo clones
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/repos/agentos-mission-control
+ExecStart=/usr/bin/python3 %h/repos/agentos-mission-control/scripts/sync_workspaces.py
