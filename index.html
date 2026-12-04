@@ -1765,7 +1765,7 @@ function renderAgents(d) {
     children: `<div style="display:flex;gap:var(--space-4);">
       <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--status-active);">${externalActive}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Live</div></div>
       <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--brand-cyan);">${externalAgents.length}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Known</div></div>
-      <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--brand-gold);">${Number(externalUsage.input_tokens || 0) + Number(externalUsage.output_tokens || 0)}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Tokens</div></div>
+      <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--brand-gold);">${(Number(externalUsage.input_tokens || 0) + Number(externalUsage.output_tokens || 0)).toLocaleString()}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Tokens · ${overviewTimeFrame > 0 ? overviewTimeFrame + 'd' : 'all'}</div></div>
       <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--brand-violet);">$${Number(externalUsage.cost_usd || 0).toFixed(3)}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Reported</div></div>
     </div>`,
     style: 'padding:var(--space-3);'
@@ -1775,7 +1775,8 @@ function renderAgents(d) {
   externalGrid.innerHTML = externalAgents.length ? externalAgents.map((agent, idx) => {
     const color = agent.active ? 'var(--status-active)' : (agent.status === 'error' || agent.status === 'failed' ? 'var(--status-error)' : palette[idx % palette.length]);
     const reported = agent.received_at ? relativeUnix(Date.parse(agent.received_at)) : 'never';
-    const tokens = Number(agent.input_tokens || 0) + Number(agent.output_tokens || 0);
+    const tokens = agent.range_tokens != null ? Number(agent.range_tokens) : Number(agent.input_tokens || 0) + Number(agent.output_tokens || 0);
+    const model = agent.display_model || agent.model || '';
     return `<div class="agent-card dissolve-in" style="--agent-color:${color};${staggerDelay(idx)}">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-2);">
         ${Badge({ text: escapeHtml(agent.agent_type || 'agent').toUpperCase(), color, variant: 'solid' })}
@@ -1785,8 +1786,8 @@ function renderAgents(d) {
       <div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);margin-top:3px;">${escapeHtml(agent.agent_id)}</div>
       <div style="font:400 var(--font-size-sm) var(--font-mono);color:var(--text-primary);margin-top:var(--space-2);min-height:36px;">${escapeHtml(agent.task || 'Heartbeat')}</div>
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:var(--space-2);margin-top:var(--space-3);">
-        <div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Model</div><div style="font:500 var(--font-size-xs) var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeAttr(agent.model || '')}">${escapeHtml(agent.model || '—')}</div></div>
-        <div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Tokens</div><div style="font:500 var(--font-size-sm) var(--font-mono);">${tokens.toLocaleString()}</div></div>
+        <div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Model</div><div style="font:500 var(--font-size-xs) var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeAttr(model)}">${escapeHtml(model || '—')}</div></div>
+        <div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Tokens · ${overviewTimeFrame > 0 ? overviewTimeFrame + 'd' : 'all'}</div><div style="font:500 var(--font-size-sm) var(--font-mono);">${tokens.toLocaleString()}</div></div>
         <div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Last</div><div style="font:500 var(--font-size-xs) var(--font-mono);">${reported}</div></div>
       </div>
     </div>`;
@@ -3168,6 +3169,8 @@ function workspacesSignature(d) {
     received_at: a.received_at,
     input_tokens: a.input_tokens || 0,
     output_tokens: a.output_tokens || 0,
+    range_tokens: a.range_tokens || 0,
+    display_model: a.display_model || '',
   }));
   const externalUsage = d.external_agents?.usage || {};
   return JSON.stringify({ workspaces, externalAgents, externalUsage });

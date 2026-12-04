@@ -197,8 +197,15 @@ def record_agent_update(payload):
         conn.close()
 
 
-def external_agents_data(limit=100):
-    """Return latest agent state, recent events, and cumulative submitted usage."""
+def external_agents_data(limit=100, days=None):
+    """Return latest agent state, recent events, and submitted usage.
+
+    Usage sums skip heartbeat events: Hermes heartbeats carry the turn's running
+    total, which the turn's final event repeats, so summing them double-counts.
+    Each agent also gets its most recent non-empty model and its token total for
+    the selected time frame, because its latest event is often a token-less
+    "working" status.
+    """
     empty_usage = {
         "events": 0, "input_tokens": 0, "output_tokens": 0,
         "cache_read_tokens": 0, "cache_creation_tokens": 0,
@@ -244,7 +251,30 @@ def external_agents_data(limit=100):
             row["age_seconds"] = max(0, age) if age is not None else None
             row["active"] = bool(age is not None and age <= 600 and row.get("status") in {"active", "running", "working"})
             latest.append(row)
-        totals = conn.execute("""SELECT COUNT(*) AS events,
+
+        usage_where = "WHERE event_type != 'heartbeat'"
+        usage_params = []
+        if days:
+            usage_where += " AND received_at >= ?"
+            usage_params.append(datetime.fromtimestamp(time.time() - days * 86400, timezone.utc).isoformat())
+        per_agent = {r[0]: (int(r[1] or 0), float(r[2] or 0)) for r in conn.execute(
+            f"SELECT agent_id, SUM(input_tokens + output_tokens), SUM(cost_usd) FROM agent_updates {usage_where} GROUP BY agent_id",
+            usage_params,
+        ).fetchall()}
+        last_models = {r[0]: r[1] for r in conn.execute("""
+            SELECT agent_id, model FROM (
+                SELECT agent_id, model, ROW_NUMBER() OVER (
+                    PARTITION BY agent_id ORDER BY received_at DESC, id DESC) AS rn
+                FROM agent_updates WHERE model != ''
+            ) WHERE rn = 1
+        """).fetchall()}
+        for row in latest:
+            tokens, cost = per_agent.get(row["agent_id"], (0, 0.0))
+            row["range_tokens"] = tokens
+            row["range_cost_usd"] = round(cost, 6)
+            row["display_model"] = row.get("model") or last_models.get(row["agent_id"], "")
+
+        totals = conn.execute(f"""SELECT COUNT(*) AS events,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
@@ -252,7 +282,7 @@ def external_agents_data(limit=100):
             COALESCE(SUM(cost_usd), 0) AS cost_usd,
             COALESCE(SUM(turns), 0) AS turns,
             COALESCE(SUM(duration_ms), 0) AS duration_ms
-            FROM agent_updates""").fetchone()
+            FROM agent_updates {usage_where}""", usage_params).fetchone()
         usage = dict(totals)
         usage["cost_usd"] = round(float(usage["cost_usd"] or 0), 6)
         return {"agents": latest, "recent": rows[:50], "usage": usage}
@@ -1560,7 +1590,7 @@ def get_snapshot(days=None):
         "gateway": gateway_data(),
         "activity": activity_data(),
         "sessions": sessions_data(days=days),
-        "external_agents": external_agents_data(),
+        "external_agents": external_agents_data(days=days),
         "workspaces": workspace_data(days=days),
         "vps": vps_health(),
         "worker": worker_status(),
