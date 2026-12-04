@@ -1,0 +1,11 @@
+[Unit]
+Description=AgentOS: ship to Elasticsearch every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+Unit=agentos-elastic-ship.service
+
+[Install]
+WantedBy=timers.target

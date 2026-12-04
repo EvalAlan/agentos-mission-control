@@ -1,0 +1,10 @@
+[Unit]
+Description=AgentOS: ship agent events, Hermes sessions, cron runs and metrics to Elasticsearch
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/repos/agentos-mission-control
+EnvironmentFile=%h/.config/agentos/elastic.env
+Environment=HERMES_HOME=%h/.hermes
+ExecStart=/usr/bin/python3 %h/repos/agentos-mission-control/scripts/ship_to_elastic.py
