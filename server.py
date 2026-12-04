@@ -1379,7 +1379,8 @@ _AGENT_FOLDER_RE = re.compile(r"\bsession in (.+?)\s*$", re.IGNORECASE)
 
 
 def _agent_sessions_by_folder(cutoff=None):
-    """Map lowercased working-folder name -> {session_id: last_ts} for non-Hermes agents.
+    """Map lowercased working-folder name -> {"sessions": {session_id: last_ts}, "latest": (ts, task)}
+    for non-Hermes agents.
 
     Claude Code and Antigravity report their task as "<Agent> session in <folder>".
     Hermes is excluded because its sessions are already counted from state.db.
@@ -1410,9 +1411,11 @@ def _agent_sessions_by_folder(cutoff=None):
             continue
         ts = _parse_iso_ts(last)
         folder = m.group(1).strip().lower()
-        bucket = out.setdefault(folder, {})
+        bucket = out.setdefault(folder, {"sessions": {}, "latest": (0, "")})
         stamp = ts.timestamp() if ts else 0
-        bucket[session_id] = max(bucket.get(session_id, 0), stamp)
+        bucket["sessions"][session_id] = max(bucket["sessions"].get(session_id, 0), stamp)
+        if stamp > bucket["latest"][0]:
+            bucket["latest"] = (stamp, str(task))
     return out
 
 
@@ -1477,9 +1480,11 @@ def workspace_data(days=None):
         ws_tasks = [t for t in tasks if _task_matches_workspace(t, terms, repo_path)]
         active_tasks = [t for t in ws_tasks if t.get("status") == "in_progress"]
         range_tasks = [t for t in ws_tasks if not cutoff or _task_stamp(t) >= cutoff]
-        agent_all = agent_sessions_all.get(repo_name.lower(), {}) if repo_name else {}
+        agent_info = agent_sessions_all.get(repo_name.lower(), {}) if repo_name else {}
+        agent_all = agent_info.get("sessions", {})
         agent_in_range = [sid for sid, ts in agent_all.items() if not cutoff or ts >= cutoff]
-        agent_last = max(agent_all.values(), default=None)
+        agent_last, agent_task = agent_info.get("latest", (None, ""))
+        agent_last = agent_last or None
         commits = _commit_count(repo_path, cutoff)
         latest = matched_all[0] if matched_all else None
         repo = _repo_info(repo_path)
@@ -1498,7 +1503,18 @@ def workspace_data(days=None):
         latest_display_title = latest_title
         if _looks_like_session_id(latest_title) and active_task_label:
             latest_display_title = active_task_label
-        activity_label = active_task_label or latest_display_title or ws.get("name") or ws.get("key") or ""
+        # Label the most recent activity, so FOCUS's text and its "x ago" agree.
+        candidates = []
+        if latest and latest_display_title:
+            candidates.append((float(latest.get("started_at") or 0), latest_display_title))
+        if agent_last:
+            agent_kind = re.sub(r"\s+session in .*$", "", agent_task or "", flags=re.IGNORECASE).strip() or "Agent"
+            candidates.append((agent_last, f"{ws.get('name') or ws.get('key')}: {agent_kind} session"))
+        if repo.get("last_commit_ts") and repo.get("last_commit"):
+            subject = repo["last_commit"].split(" ", 1)[-1]
+            candidates.append((float(repo["last_commit_ts"]), f"{ws.get('name') or ws.get('key')}: {subject}"))
+        newest_label = max(candidates, key=lambda c: c[0])[1] if candidates else ""
+        activity_label = active_task_label or newest_label or ws.get("name") or ws.get("key") or ""
         task_activity = 0.0
         for t in active_tasks:
             stamp = t.get("updated_at") or t.get("created_at")

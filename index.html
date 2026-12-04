@@ -23,7 +23,7 @@
         0 0 80px -20px rgba(139,92,246,0.1);
       position: relative;
       overflow: hidden;
-      transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+      transition: border-color 0.3s ease, box-shadow 0.3s ease;
     }
     .glass-card::before {
       content: '';
@@ -39,7 +39,6 @@
         0 8px 40px rgba(0,0,0,0.4),
         inset 0 1px 0 rgba(255,255,255,0.1),
         0 0 120px -20px rgba(139,92,246,0.15);
-      transform: translateY(-2px);
     }
 
     /* ── Dissolve / Vanish Animations ── */
@@ -371,7 +370,7 @@
       box-shadow: 0 2px 12px rgba(255,255,255,0.15);
     }
 
-    .content-layout { display: grid; grid-template-columns: 360px 1fr; gap: var(--space-4); }
+    .content-layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: var(--space-4); }
     .content-sidebar {
       display: flex;
       flex-direction: column;
@@ -486,6 +485,18 @@
     .content-preview-body {
       font: 400 var(--font-size-base) var(--font-display); line-height: 1.75;
       color: var(--text-primary);
+      min-width: 0; overflow-wrap: break-word;
+    }
+    .content-preview-body img {
+      display: block; max-width: 100%; height: auto; margin: var(--space-3) auto;
+      border-radius: var(--radius-md);
+    }
+    .content-preview-body table {
+      display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse;
+      margin: var(--space-3) 0;
+    }
+    .content-preview-body th, .content-preview-body td {
+      border: 1px solid rgba(255,255,255,0.08); padding: 6px 10px; text-align: left; vertical-align: top;
     }
     .content-preview-body h1, .content-preview-body h2, .content-preview-body h3 {
       font-family: var(--font-display); color: var(--text-primary);
@@ -1333,8 +1344,17 @@ window.toggleTheme = function() {
     mouseY = (e.clientY / window.innerHeight - 0.5) * 2;
   });
 
-  function animate() {
+  let lastFrame = 0;
+  const bgActive = () => {
+    if (document.hidden) return false;
+    try { return currentTab === 'overview'; } catch (e) { return true; }
+  };
+  function animate(now = 0) {
     requestAnimationFrame(animate);
+    // Re-blurring every glass panel over a moving canvas made other tabs flicker,
+    // so the background only moves on Overview, capped at ~30fps.
+    if (!bgActive() || now - lastFrame < 33) return;
+    lastFrame = now;
 
     const pos = geometry.attributes.position.array;
     for (let i = 0; i < PARTICLE_COUNT; i++) {
