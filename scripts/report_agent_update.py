@@ -14,13 +14,55 @@ import uuid
 DEFAULT_URL = "https://docker01.tailfd29f7.ts.net/api/agents/update"
 
 
-def payload_from_claude_result(result, agent_id, agent_name="", task=""):
+# AgentOS field -> (modelUsage key, top-level usage key) in Claude Code JSON results.
+TOKEN_FIELDS = {
+    "input_tokens": ("inputTokens", "input_tokens"),
+    "output_tokens": ("outputTokens", "output_tokens"),
+    "cache_read_tokens": ("cacheReadInputTokens", "cache_read_input_tokens"),
+    "cache_creation_tokens": ("cacheCreationInputTokens", "cache_creation_input_tokens"),
+}
+
+
+def claude_usage(result):
+    """Token and cost totals for a Claude Code --output-format json result.
+
+    Sums every model in modelUsage, since Claude Code can use a second, cheaper
+    model for side tasks. Falls back to top-level usage when modelUsage has no
+    token counts. Cost is the run's total_cost_usd, not one model's share.
+    """
     usage = result.get("usage") or {}
     models = result.get("modelUsage") or {}
-    model = next(iter(models), "")
+    totals = dict.fromkeys(TOKEN_FIELDS, 0)
+    found = False
+    for data in models.values():
+        data = data or {}
+        for field, (model_key, _) in TOKEN_FIELDS.items():
+            if model_key in data:
+                found = True
+                totals[field] += int(data.get(model_key) or 0)
+    if not found:
+        totals = {field: int(usage.get(top_key) or 0) for field, (_, top_key) in TOKEN_FIELDS.items()}
+    cost = result.get("total_cost_usd")
+    if cost is None:
+        cost = sum(float((data or {}).get("costUSD") or 0) for data in models.values())
+    totals["cost_usd"] = cost
+    return totals
+
+
+def main_model(models):
+    """The model that did most of the work: highest cost, then most output."""
+    if not models:
+        return ""
+    return max(models, key=lambda m: (float((models[m] or {}).get("costUSD") or 0),
+                                      int((models[m] or {}).get("outputTokens") or 0)))
+
+
+def payload_from_claude_result(result, agent_id, agent_name="", task=""):
+    model = main_model(result.get("modelUsage") or {})
     session_id = str(result.get("session_id") or "")
     subtype = str(result.get("subtype") or "")
     successful = subtype == "success"
+
     return {
         "event_id": f"{session_id}:final" if session_id else str(uuid.uuid4()),
         "agent_id": agent_id,
@@ -32,11 +74,7 @@ def payload_from_claude_result(result, agent_id, agent_name="", task=""):
         "model": model,
         "session_id": session_id,
         "usage": {
-            "input_tokens": usage.get("input_tokens", 0),
-            "output_tokens": usage.get("output_tokens", 0),
-            "cache_read_tokens": usage.get("cache_read_input_tokens", 0),
-            "cache_creation_tokens": usage.get("cache_creation_input_tokens", 0),
-            "cost_usd": result.get("total_cost_usd", 0),
+            **claude_usage(result),
             "turns": result.get("num_turns", 0),
             "duration_ms": result.get("duration_ms", 0),
         },

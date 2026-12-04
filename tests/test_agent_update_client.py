@@ -39,6 +39,30 @@ class ClaudeResultPayloadTests(unittest.TestCase):
         self.assertEqual(payload["usage"]["input_tokens"], 100)
         self.assertEqual(payload["usage"]["cache_read_tokens"], 70)
         self.assertEqual(payload["usage"]["turns"], 6)
+        self.assertEqual(payload["usage"]["cost_usd"], 0.123)
+
+    def test_sums_every_model_and_keeps_total_cost(self):
+        result = {
+            "subtype": "success",
+            "session_id": "multi-1",
+            "total_cost_usd": 0.5,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            "modelUsage": {
+                "claude-haiku-5-5": {"inputTokens": 10, "outputTokens": 5, "cacheReadInputTokens": 100,
+                                     "cacheCreationInputTokens": 7, "costUSD": 0.02},
+                "claude-opus-5-5": {"inputTokens": 40, "outputTokens": 300, "cacheReadInputTokens": 9000,
+                                    "cacheCreationInputTokens": 50, "costUSD": 0.48},
+            },
+        }
+
+        payload = client.payload_from_claude_result(result, agent_id="claude-code:test")
+
+        self.assertEqual(payload["model"], "claude-opus-5-5")
+        self.assertEqual(payload["usage"]["input_tokens"], 50)
+        self.assertEqual(payload["usage"]["output_tokens"], 305)
+        self.assertEqual(payload["usage"]["cache_read_tokens"], 9100)
+        self.assertEqual(payload["usage"]["cache_creation_tokens"], 57)
+        self.assertEqual(payload["usage"]["cost_usd"], 0.5)
 
 
 if __name__ == "__main__":
