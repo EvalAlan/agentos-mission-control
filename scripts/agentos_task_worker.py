@@ -16,6 +16,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -236,6 +237,20 @@ Rules:
 """.strip()
 
 
+PROMPT_DIR = Path(os.environ.get("AGENTOS_WORKER_PROMPT_DIR", Path.home() / ".cache" / "agentos-worker"))
+
+
+def hermes_command(prompt_path: Path) -> list[str]:
+    """Build the Hermes call. `hermes chat -q` has no stdin mode (`-q @-` is sent
+    literally), and a full prompt as an argument can exceed ARG_MAX, so the prompt
+    goes in a file and the query tells Hermes to read it."""
+    query = (
+        f"Your full task instructions are in the file {prompt_path}. "
+        "Read that whole file first, then carry out the task exactly as it describes."
+    )
+    return ["hermes", "chat", "-q", query]
+
+
 def run_task(task: Mapping[str, object]) -> None:
     task_id = str(task["id"])
     workspace = workspace_for(task)
@@ -251,10 +266,16 @@ def run_task(task: Mapping[str, object]) -> None:
     env["HERMES_AGENTOS_WORKER"] = "1"
     env["HERMES_AGENTOS_TASK_ID"] = task_id
 
+    PROMPT_DIR.mkdir(parents=True, exist_ok=True)
+    fd, prompt_name = tempfile.mkstemp(prefix=f"task-{re.sub(r'[^A-Za-z0-9_-]', '_', task_id)[:40]}-", suffix=".md", dir=PROMPT_DIR)
+    prompt_path = Path(prompt_name)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(prompt)
+
     try:
         proc = subprocess.run(
-            ["hermes", "chat", "-q", "@-"],
-            input=prompt,
+            hermes_command(prompt_path),
+            stdin=subprocess.DEVNULL,
             cwd=str(workspace),
             env=env,
             text=True,
@@ -278,6 +299,8 @@ def run_task(task: Mapping[str, object]) -> None:
         log(f"crash {task_id}: {exc!r}")
         append_result(task_id, "pending", "WORKER FAILED", output)
         return
+    finally:
+        prompt_path.unlink(missing_ok=True)
 
     if proc.returncode == 0:
         log(f"completed {task_id}")
