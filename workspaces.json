@@ -30,20 +30,6 @@
       ]
     },
     {
-      "key": "evilsdr",
-      "label": "SDR",
-      "name": "evilSDR",
-      "discord": "#evilsdr",
-      "repo": "/home/rocky/repos/evilSDR",
-      "description": "SDR/Skywarn tooling and GUI work.",
-      "terms": [
-        "evilsdr",
-        "sdr",
-        "skywarn",
-        "radio"
-      ]
-    },
-    {
       "key": "evilhotkeys",
       "label": "GW2",
       "name": "evilhotkeys",
