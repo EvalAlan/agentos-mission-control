@@ -34,6 +34,12 @@ CLAIM_RE = re.compile(r"AGENTOS_WORKER_CLAIM=([0-9TZ:._+-]+)")
 WORKSPACE_RE = re.compile(r"Workspace:\s*([^\n(]+)?\s*\((/[^)]+)\)", re.IGNORECASE)
 
 DEFAULT_WORKSPACES = {
+    # SpectraSDR before evilsdr/sdr: "spectrasdr" contains "sdr".
+    "spectrasdr": Path.home() / "repos" / "SpectraSDR",
+    "mtgai": Path.home() / "repos" / "MTGAI",
+    "mtga": Path.home() / "repos" / "MTGAI",
+    "hearthai": Path.home() / "repos" / "HearthAI",
+    "hearthstone": Path.home() / "repos" / "HearthAI",
     "sideband": Path.home() / "repos" / "sideband",
     "evilsdr": Path.home() / "repos" / "evilSDR",
     "sdr": Path.home() / "repos" / "evilSDR",
@@ -249,7 +255,8 @@ def run_task(task: Mapping[str, object]) -> None:
 
     try:
         proc = subprocess.run(
-            ["hermes", "chat", "-q", prompt],
+            ["hermes", "chat", "-q", "@-"],
+            input=prompt,
             cwd=str(workspace),
             env=env,
             text=True,

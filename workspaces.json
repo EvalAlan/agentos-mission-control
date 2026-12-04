@@ -88,6 +88,52 @@
         "gmail",
         "hostnames"
       ]
+    },
+    {
+      "key": "mtgai",
+      "label": "MTGA",
+      "name": "MTGAI",
+      "discord": "MTGA threads",
+      "repo": "/home/rocky/repos/MTGAI",
+      "description": "MTG Arena companion: live advice, draft picks, history, decks, deck builder (Python web panel).",
+      "terms": [
+        "mtgai",
+        "mtga",
+        "arena",
+        "magic",
+        "draft",
+        "17lands"
+      ]
+    },
+    {
+      "key": "hearthai",
+      "label": "HS",
+      "name": "HearthAI",
+      "discord": "Hearthstone threads",
+      "repo": "/home/rocky/repos/HearthAI",
+      "description": "Hearthstone companion like MTGAI: Power.log tracker, live advice, lethal checks, reviews.",
+      "terms": [
+        "hearthai",
+        "hearthstone",
+        "power.log",
+        "battlegrounds"
+      ]
+    },
+    {
+      "key": "spectrasdr",
+      "label": "SPEC",
+      "name": "SpectraSDR",
+      "discord": "SDR threads",
+      "repo": "/home/rocky/repos/SpectraSDR",
+      "description": "Python RTL-TCP receiver: spectrum/waterfall, demod, scanning, POCSAG/ADS-B, Electron shell.",
+      "terms": [
+        "spectrasdr",
+        "spectra",
+        "waterfall",
+        "rtl-tcp",
+        "pocsag",
+        "ads-b"
+      ]
     }
   ]
 }
