@@ -1,6 +1,7 @@
 import http.client
 import importlib.util
 import json
+import sqlite3
 import threading
 import unittest
 from pathlib import Path
@@ -61,6 +62,35 @@ class AgentUpdateStoreTests(unittest.TestCase):
         self.assertEqual(data["usage"]["events"], 1)
         self.assertEqual(data["agents"][0]["agent_id"], "claude-code:mercury")
         self.assertEqual(data["agents"][0]["metadata"]["repo"], "agentos-mission-control")
+
+    def test_snapshot_token_rollup_counts_local_sessions_once(self):
+        local = "hermes:" + server.socket.gethostname().split(".", 1)[0].lower()
+        old_db = server.DB_STATE
+        server.DB_STATE = str(Path(self.tmp.name) / "state.db")
+        self.addCleanup(setattr, server, "DB_STATE", old_db)
+        with sqlite3.connect(server.DB_STATE) as db:
+            db.execute("CREATE TABLE sessions(id TEXT PRIMARY KEY, started_at REAL, input_tokens INT, output_tokens INT)")
+            db.executemany("INSERT INTO sessions VALUES(?,?,?,?)", [
+                ("both", server.time.time(), 100, 20),
+                ("old", 0, 700, 0),
+            ])
+        for event_id, agent, session, kind, count in [
+            ("overlap", local, "both", "task", 35),
+            ("unmatched", local, "removed", "task", 5),
+            ("external", "hermes:other", "both", "task", 40),
+            ("heartbeat", "hermes:other", "both", "heartbeat", 99),
+        ]:
+            server.record_agent_update({
+                "event_id": event_id, "agent_id": agent, "event_type": kind,
+                "session_id": session, "usage": {"input_tokens": count, "cache_read_tokens": 1000},
+            })
+        for days, local_total in [(30, 125), (None, 825)]:
+            sessions = server.sessions_data(days=days)
+            self.assertTrue(sessions["session_usage_available"])
+            data = server.external_agents_data(days=days, local_tokens=sessions["tokens"])
+            counts = {row["agent_id"]: row["range_tokens"] for row in data["agents"]}
+            self.assertEqual(counts, {local: local_total, "hermes:other": 40})
+            self.assertEqual(data["usage"]["input_tokens"] + data["usage"]["output_tokens"], sum(counts.values()))
 
     def test_known_agents_are_not_lost_when_recent_event_limit_is_saturated(self):
         server.record_agent_update({

@@ -10,6 +10,7 @@ import os
 import queue
 import re
 import signal
+import socket
 import sqlite3
 import subprocess
 import threading
@@ -197,7 +198,7 @@ def record_agent_update(payload):
         conn.close()
 
 
-def external_agents_data(limit=100, days=None):
+def external_agents_data(limit=100, days=None, local_tokens=None):
     """Return latest agent state, recent events, and submitted usage.
 
     Usage sums skip heartbeat events: Hermes heartbeats carry the turn's running
@@ -211,11 +212,27 @@ def external_agents_data(limit=100, days=None):
         "cache_read_tokens": 0, "cache_creation_tokens": 0,
         "cost_usd": 0.0, "turns": 0, "duration_ms": 0,
     }
-    if not os.path.isfile(AGENT_UPDATES_DB):
-        return {"agents": [], "recent": [], "usage": empty_usage}
+    local_agent = "hermes:" + socket.gethostname().split(".", 1)[0].lower()
+
+    def add_local_usage(agents, usage, overlap=(0, 0)):
+        if local_tokens is None:
+            return
+        added_input = local_tokens["input"] - overlap[0]
+        added_output = local_tokens["output"] - overlap[1]
+        usage["input_tokens"] += added_input
+        usage["output_tokens"] += added_output
+        agent = next((a for a in agents if a["agent_id"] == local_agent), None)
+        if agent is None:
+            agent = {"agent_id": local_agent, "agent_type": "hermes", "agent_name": f"Hermes on {local_agent.split(':', 1)[1]}",
+                     "status": "recorded", "display_model": "", "range_tokens": 0}
+            agents.append(agent)
+        agent["range_tokens"] += added_input + added_output
+
     conn = safe_read_db(AGENT_UPDATES_DB)
     if not conn:
-        return {"agents": [], "recent": [], "usage": empty_usage}
+        agents = []
+        add_local_usage(agents, empty_usage)
+        return {"agents": agents, "recent": [], "usage": empty_usage}
     try:
         limit = max(1, min(int(limit), 500))
         rows = [dict(row) for row in conn.execute(
@@ -285,6 +302,20 @@ def external_agents_data(limit=100, days=None):
             FROM agent_updates {usage_where}""", usage_params).fetchone()
         usage = dict(totals)
         usage["cost_usd"] = round(float(usage["cost_usd"] or 0), 6)
+        if local_tokens is not None:
+            # A local Hermes session is counted from state.db. Keep reported
+            # events for sessions no longer in that database.
+            try:
+                conn.execute("ATTACH DATABASE ? AS hermes", (f"{Path(DB_STATE).resolve().as_uri()}?mode=ro",))
+                overlap = conn.execute(f"""
+                    SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+                    FROM agent_updates {usage_where} AND agent_id = ?
+                      AND session_id IN (SELECT id FROM hermes.sessions)
+                    """, [*usage_params, local_agent]).fetchone()
+                add_local_usage(latest, usage, overlap)
+            except sqlite3.Error:
+                # Keep report totals if the local source disappears during the read.
+                pass
         return {"agents": latest, "recent": rows[:50], "usage": usage}
     finally:
         conn.close()
@@ -863,6 +894,7 @@ def sessions_data(days=None):
         messages = 0
         tokens = {"input": 0, "output": 0, "cache": 0}
         recent = []
+        session_usage_available = False
 
         if "sessions" in tables:
             where = ""
@@ -876,6 +908,7 @@ def sessions_data(days=None):
             has_input = "input_tokens" in cols
             has_output = "output_tokens" in cols
             if has_input or has_output:
+                session_usage_available = True
                 row = conn.execute(
                     f"SELECT SUM({('input_tokens' if has_input else '0')}), SUM({('output_tokens' if has_output else '0')}) FROM sessions {where}",
                     params
@@ -911,13 +944,14 @@ def sessions_data(days=None):
         if "messages" in tables:
             messages = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
 
-        if "token_usage" in tables:
+        if "token_usage" in tables and not session_usage_available and not days:
             row = conn.execute("SELECT SUM(input_tokens), SUM(output_tokens), SUM(cache_tokens) FROM token_usage").fetchone()
             if row:
                 tokens = {"input": row[0] or 0, "output": row[1] or 0, "cache": row[2] or 0}
 
         conn.close()
-        return {"count": count, "messages": messages, "tokens": tokens, "recent": recent, "model_breakdown": model_breakdown, "model_tokens": model_tokens}
+        return {"count": count, "messages": messages, "tokens": tokens, "recent": recent, "model_breakdown": model_breakdown, "model_tokens": model_tokens,
+                "session_usage_available": session_usage_available}
     except Exception:
         conn.close()
         return {"count": 0, "messages": 0, "tokens": {"input": 0, "output": 0, "cache": 0}, "recent": [], "model_breakdown": {}}
@@ -1586,11 +1620,13 @@ def workspace_data(days=None):
     return result
 
 def get_snapshot(days=None):
+    sessions = sessions_data(days=days)
+    usage = sessions["tokens"] if sessions.get("session_usage_available") else None
     return {
         "gateway": gateway_data(),
         "activity": activity_data(),
-        "sessions": sessions_data(days=days),
-        "external_agents": external_agents_data(days=days),
+        "sessions": sessions,
+        "external_agents": external_agents_data(days=days, local_tokens=usage),
         "workspaces": workspace_data(days=days),
         "vps": vps_health(),
         "worker": worker_status(),

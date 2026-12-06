@@ -1679,7 +1679,7 @@ function renderOverview(d) {
     StatCard({ label: 'REPOS FOUND', value: `${reposFound}/${workspaces.length}`, accent: reposFound === workspaces.length ? 'var(--status-active)' : 'var(--brand-amber)', barWidth: Math.round((reposFound / Math.max(workspaces.length, 1))*100)+'%' }),
     StatCard({ label: 'WORKSPACE SESSIONS', value: totalWorkspaceSessions, accent: 'var(--brand-cyan)', barWidth: '100%' }),
     StatCard({ label: 'MESSAGES', value: totalMessages.toLocaleString(), accent: 'var(--brand-violet)', barWidth: '100%' }),
-    StatCard({ label: 'TOTAL TOKENS', value: ((sessions.tokens?.input || 0) + (sessions.tokens?.output || 0)).toLocaleString(), accent: 'var(--brand-gold)', barWidth: '100%' }),
+    StatCard({ label: 'TOTAL TOKENS', value: agentTokenTotal(d).toLocaleString(), accent: 'var(--brand-gold)', barWidth: '100%' }),
   ].join('');
 
   document.getElementById('overviewBottom').innerHTML = `
@@ -1765,7 +1765,7 @@ function renderAgents(d) {
     children: `<div style="display:flex;gap:var(--space-4);">
       <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--status-active);">${externalActive}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Live</div></div>
       <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--brand-cyan);">${externalAgents.length}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Known</div></div>
-      <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--brand-gold);">${(Number(externalUsage.input_tokens || 0) + Number(externalUsage.output_tokens || 0)).toLocaleString()}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Tokens · ${overviewTimeFrame > 0 ? overviewTimeFrame + 'd' : 'all'}</div></div>
+      <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--brand-gold);">${agentTokenTotal(d).toLocaleString()}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Tokens · ${overviewTimeFrame > 0 ? overviewTimeFrame + 'd' : 'all'}</div></div>
       <div style="text-align:center;"><div style="font:700 var(--font-size-lg) var(--font-mono);color:var(--brand-violet);">$${Number(externalUsage.cost_usd || 0).toFixed(3)}</div><div style="font:400 var(--font-size-xs) var(--font-mono);color:var(--text-muted);">Reported</div></div>
     </div>`,
     style: 'padding:var(--space-3);'
@@ -3111,6 +3111,11 @@ document.addEventListener('click', (e) => {
 });
 let lastScheduleSignature = null;
 
+function agentTokenTotal(d) {
+  const usage = d.external_agents?.usage;
+  return Number(usage?.input_tokens || 0) + Number(usage?.output_tokens || 0);
+}
+
 function overviewSignature(d) {
   if (!d) return '';
   const workspaces = (d.workspaces || []).map(w => ({
@@ -3126,7 +3131,7 @@ function overviewSignature(d) {
     exists: !!w.repo_info?.exists,
   }));
   const recent = (d.sessions?.recent || []).slice(0, 8).map(s => [s.id, s.title, s.started_at]);
-  return JSON.stringify({ workspaces, recent });
+  return JSON.stringify({ workspaces, recent, tokens: agentTokenTotal(d) });
 }
 
 function renderOverviewIfChanged(d, force = false) {
@@ -3216,9 +3221,12 @@ window.addEventListener('resize', () => {
 
 async function fetchSnapshot() {
   try {
-    const tf = overviewTimeFrame > 0 ? `?tf=${overviewTimeFrame}` : '';
+    const days = overviewTimeFrame;
+    const tf = days > 0 ? `?tf=${days}` : '';
     const res = await fetch('api/snapshot' + tf);
-    lastSnapshot = await res.json();
+    const snapshot = await res.json();
+    if (days !== overviewTimeFrame) return;
+    lastSnapshot = snapshot;
     if (currentTab === 'overview') renderOverviewIfChanged(lastSnapshot);
     if (currentTab === 'agents') renderWorkspacesIfChanged(lastSnapshot);
     if (currentTab === 'schedule') renderScheduleIfChanged(lastSnapshot);
@@ -3241,6 +3249,7 @@ function startSSE() {
     const evtSource = new EventSource('events' + tf);
     sseSource = evtSource;
     evtSource.onmessage = (e) => {
+      if (sseSource !== evtSource) return;
       try {
         lastSnapshot = JSON.parse(e.data);
         if (currentTab === 'overview') renderOverviewIfChanged(lastSnapshot);
