@@ -120,6 +120,22 @@
         "pocsag",
         "ads-b"
       ]
+    },
+    {
+      "key": "pigskin",
+      "label": "NFL",
+      "name": "Pigskin Palace",
+      "discord": "Pigskin Palace threads",
+      "repo": "/home/rocky/repos/PigskinPalace",
+      "description": "Self-hosted NFL site: live play-by-play and replays, stats, pick’em, fantasy leagues and a play-money sportsbook (Go + SQLite).",
+      "terms": [
+        "pigskin",
+        "pigskinpalace",
+        "nfl",
+        "sportsbook",
+        "fantasy",
+        "pickem"
+      ]
     }
   ]
 }
